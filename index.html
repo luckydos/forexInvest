@@ -27,6 +27,8 @@
 	<link rel="stylesheet" href="style.css">
 
 	<script src="https://cdn.jsdelivr.net/npm/flatpickr"></script>
+	<!-- 모바일/PC 터치 드래그 앤 드롭 정렬용 SortableJS -->
+	<script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.2/Sortable.min.js"></script>
 </head>
 
 <body>
@@ -72,15 +74,40 @@
 			</div>
 		</header>
 
+		<!-- 상단 5개 탭 (모바일 한 줄 맞춤 반응형 텍스트 지원) -->
 		<ul class="nav nav-tabs mb-4" id="investTab" role="tablist">
-			<li class="nav-item"><button class="nav-link active" id="usd-tab" data-bs-toggle="tab"
-					data-bs-target="#usd-page" type="button">💵 달러(USD)</button></li>
-			<li class="nav-item"><button class="nav-link" id="jpy-tab" data-bs-toggle="tab" data-bs-target="#jpy-page"
-					type="button">💴 엔화(JPY)</button></li>
-			<li class="nav-item"><button class="nav-link" id="sold-tab" data-bs-toggle="tab" data-bs-target="#sold-page"
-					type="button">💰 실현 손익</button></li>
-			<li class="nav-item"><button class="nav-link" id="setting-tab" data-bs-toggle="tab"
-					data-bs-target="#setting-page" type="button">⚙️ 설정</button></li>
+			<li class="nav-item">
+				<button class="nav-link active" id="usd-tab" data-bs-toggle="tab" data-bs-target="#usd-page"
+					type="button">
+					<span class="tab-label-pc">💵 달러(USD)</span>
+					<span class="tab-label-mo">💵 달러</span>
+				</button>
+			</li>
+			<li class="nav-item">
+				<button class="nav-link" id="krw-tab" data-bs-toggle="tab" data-bs-target="#krw-page" type="button">
+					<span class="tab-label-pc">🇰🇷 원화(KRW)</span>
+					<span class="tab-label-mo">🇰🇷 원화</span>
+				</button>
+			</li>
+			<li class="nav-item">
+				<button class="nav-link" id="jpy-tab" data-bs-toggle="tab" data-bs-target="#jpy-page" type="button">
+					<span class="tab-label-pc">💴 엔화(JPY)</span>
+					<span class="tab-label-mo">💴 엔화</span>
+				</button>
+			</li>
+			<li class="nav-item">
+				<button class="nav-link" id="sold-tab" data-bs-toggle="tab" data-bs-target="#sold-page" type="button">
+					<span class="tab-label-pc">💰 실현 손익</span>
+					<span class="tab-label-mo">💰 손익</span>
+				</button>
+			</li>
+			<li class="nav-item">
+				<button class="nav-link" id="setting-tab" data-bs-toggle="tab" data-bs-target="#setting-page"
+					type="button">
+					<span class="tab-label-pc">⚙️ 설정</span>
+					<span class="tab-label-mo">⚙️ 설정</span>
+				</button>
+			</li>
 		</ul>
 
 		<div class="tab-content" id="investTabContent">
@@ -157,6 +184,81 @@
 						</table>
 					</div>
 					<div id="usd-mobile-list" class="mobile-history-list"></div>
+				</div>
+			</div>
+
+			<!-- 🇰🇷 원화(KRW) 요약 카드 (달러 매도 -> 원화 확보 -> 환율 하락 시 달러 재매수) -->
+			<div class="tab-pane fade" id="krw-page">
+				<div class="matrix-summary-card">
+					<div class="matrix-header">
+						<div class="matrix-asset-title">
+							<i class="fas fa-wallet text-success"></i>
+							<span id="krw-total-asset">🇰🇷 KRW 0원</span>
+						</div>
+						<div id="krw-rate-badge" class="source-badge">
+							<span class="badge-pulse"></span>
+							<span id="krw-rate-source-text">환율 확인 중...</span>
+						</div>
+					</div>
+
+					<div class="matrix-grid">
+						<div class="matrix-cell">
+							<span class="cell-label">매도달러(원금)</span>
+							<span class="cell-value" id="krw-sum-usd">$0.00</span>
+						</div>
+						<div class="matrix-cell">
+							<span class="cell-label">현재재매수평가</span>
+							<span class="cell-value" id="krw-current-valuation">$0.00</span>
+						</div>
+						<div class="matrix-cell">
+							<span class="cell-label">평균매도단가</span>
+							<span class="cell-value text-success" id="krw-avg-buy">0.00원</span>
+						</div>
+						<div class="matrix-cell">
+							<span class="cell-label">현재환율</span>
+							<span class="cell-value text-dark" id="krw-current-rate">0.00원</span>
+						</div>
+					</div>
+
+					<div class="matrix-profit-footer" id="krw-profit-footer">
+						<div class="profit-footer-label">
+							<i class="fas fa-chart-line me-1"></i>총 평가손익 (달러)
+						</div>
+						<div class="profit-footer-value" id="krw-total-profit-container">
+							<span id="krw-total-profit-amt">$0.00</span>
+							<span class="profit-footer-rate" id="krw-total-profit-rate">(0.00%)</span>
+						</div>
+					</div>
+				</div>
+
+				<div class="card card-custom p-3 p-md-4 bg-white">
+					<div class="d-flex justify-content-between align-items-center mb-3">
+						<h6 class="fw-bold m-0 fs-5 text-dark"><i class="fas fa-list-ul me-2 text-success"></i>원화 투자 내역
+						</h6>
+						<button class="btn btn-success btn-modern btn-sm" onclick="openAddModal('krw')"><i
+								class="fas fa-plus me-1"></i>기록 추가</button>
+					</div>
+					<div class="table-responsive desktop-table-container">
+						<table class="table table-hover align-middle text-nowrap m-0" style="font-size:0.9rem;">
+							<thead class="table-light">
+								<tr>
+									<th class="text-center" style="width: 50px;">No</th>
+									<th class="text-center" style="width: 100px;">계좌</th>
+									<th class="text-center" style="width: 155px;">매수일자</th>
+									<th class="text-end">진입환율(₩)</th>
+									<th class="text-end">매도달러($)</th>
+									<th class="text-end">확보원화(₩)</th>
+									<th class="text-end">평가달러($)</th>
+									<th class="text-end">수익달러($)</th>
+									<th class="text-end">수익률(%)</th>
+									<th class="text-center" style="width: 140px;">투자포지션</th>
+									<th class="text-center" style="width: 90px;">관리</th>
+								</tr>
+							</thead>
+							<tbody id="krw-table-body"></tbody>
+						</table>
+					</div>
+					<div id="krw-mobile-list" class="mobile-history-list"></div>
 				</div>
 			</div>
 
@@ -238,38 +340,46 @@
 			<!-- 💰 실현 손익 페이지 -->
 			<div class="tab-pane fade" id="sold-page">
 				<div class="row g-2 mb-3">
-					<div class="col-12 col-md-4">
+					<div class="col-12 col-md-3">
 						<div class="card-custom p-3 card-realized-profit all">
 							<div class="d-flex justify-content-between align-items-center">
-								<span class="text-success profit-title-text"><i class="fas fa-coins me-1"></i>전체 실현
-									손익</span>
-								<!-- 버튼 크기 및 패딩 개선 (시인성 및 모바일 터치감 향상) -->
-								<button type="button" class="btn btn-outline-secondary btn-sm py-1 px-2.5 fw-bold"
-									style="font-size:0.8rem;" onclick="openCarryOverEditModal()" title="이월 누적 손익 수동 관리">
+								<span class="text-success profit-title-text"><i class="fas fa-coins me-1"></i>원화 실현
+									합계</span>
+								<button type="button" class="btn btn-outline-secondary btn-sm py-1 px-2 fw-bold"
+									style="font-size:0.78rem;" onclick="openCarryOverEditModal()"
+									title="이월 누적 손익 수동 관리">
 									<i class="fas fa-cog me-1"></i>이월 관리
 								</button>
 							</div>
 							<div class="profit-value-text text-success" id="total-accumulated-profit">0원</div>
 							<div class="text-muted small mt-1 carry-over-subtext" id="total-carry-over-subtext"
-								style="font-size:0.75rem;">(이월 합계: 0원)</div>
+								style="font-size:0.74rem;">(이월 합계: 0원)</div>
 						</div>
 					</div>
-					<div class="col-6 col-md-4">
+					<div class="col-4 col-md-3">
 						<div class="card-custom p-3 card-realized-profit usd">
-							<span class="text-primary profit-title-text"><i class="fas fa-dollar-sign me-1"></i>달러 실현
+							<span class="text-primary profit-title-text"><i class="fas fa-dollar-sign me-1"></i>달러
 								손익</span>
 							<div class="profit-value-text text-primary" id="usd-accumulated-profit">0원</div>
 							<div class="text-muted small mt-1 carry-over-subtext" id="usd-carry-over-subtext"
-								style="font-size:0.75rem;">(이월: 0원)</div>
+								style="font-size:0.74rem;">(이월: 0원)</div>
 						</div>
 					</div>
-					<div class="col-6 col-md-4">
+					<div class="col-4 col-md-3">
+						<div class="card-custom p-3 card-realized-profit krw">
+							<span class="text-success profit-title-text"><i class="fas fa-won-sign me-1"></i>원화
+								손익($)</span>
+							<div class="profit-value-text text-success" id="krw-accumulated-profit">$0.00</div>
+							<div class="text-muted small mt-1 carry-over-subtext" id="krw-carry-over-subtext"
+								style="font-size:0.74rem;">(이월: $0.00)</div>
+						</div>
+					</div>
+					<div class="col-4 col-md-3">
 						<div class="card-custom p-3 card-realized-profit jpy">
-							<span class="text-danger profit-title-text"><i class="fas fa-yen-sign me-1"></i>엔화 실현
-								손익</span>
+							<span class="text-danger profit-title-text"><i class="fas fa-yen-sign me-1"></i>엔화 손익</span>
 							<div class="profit-value-text text-danger" id="jpy-accumulated-profit">0원</div>
 							<div class="text-muted small mt-1 carry-over-subtext" id="jpy-carry-over-subtext"
-								style="font-size:0.75rem;">(이월: 0원)</div>
+								style="font-size:0.74rem;">(이월: 0원)</div>
 						</div>
 					</div>
 				</div>
@@ -294,22 +404,25 @@
 								</button>
 							</div>
 
-							<!-- 통화 필터 -->
+							<!-- 통화 필터 (전체 | 달러 | 원화 | 엔화) -->
 							<div class="btn-group btn-group-sm" role="group">
 								<input type="radio" class="btn-check" name="soldFilter" id="filter-all" checked
 									onchange="changeSoldFilter('all')">
-								<label class="btn btn-outline-secondary px-3" for="filter-all">전체보기</label>
+								<label class="btn btn-outline-secondary px-2 px-md-3" for="filter-all">전체</label>
 								<input type="radio" class="btn-check" name="soldFilter" id="filter-usd"
 									onchange="changeSoldFilter('달러')">
-								<label class="btn btn-outline-primary px-3" for="filter-usd">💵 달러</label>
+								<label class="btn btn-outline-primary px-2 px-md-3" for="filter-usd">💵 달러</label>
+								<input type="radio" class="btn-check" name="soldFilter" id="filter-krw"
+									onchange="changeSoldFilter('원화')">
+								<label class="btn btn-outline-success px-2 px-md-3" for="filter-krw">🇰🇷 원화</label>
 								<input type="radio" class="btn-check" name="soldFilter" id="filter-jpy"
 									onchange="changeSoldFilter('엔화')">
-								<label class="btn btn-outline-danger px-3" for="filter-jpy">💴 엔화</label>
+								<label class="btn btn-outline-danger px-2 px-md-3" for="filter-jpy">💴 엔화</label>
 							</div>
 
 							<!-- 페이지 크기 -->
 							<div class="d-flex align-items-center gap-1">
-								<select class="form-select form-select-sm" id="soldPageSize" style="width: 105px;"
+								<select class="form-select form-select-sm" id="soldPageSize" style="width: 95px;"
 									onchange="changeSoldPageSize()">
 									<option value="10">10개</option>
 									<option value="20">20개</option>
@@ -333,13 +446,13 @@
 									<th class="text-center" style="width: 100px;">계좌</th>
 									<th class="text-center" style="width: 85px;">구분</th>
 									<th class="text-center" style="width: 145px;">매수일자</th>
-									<th class="text-end">매수환율(₩)</th>
-									<th class="text-end">외화금액</th>
-									<th class="text-end">매수금(₩)</th>
-									<th class="text-center" style="width: 145px;">매도일자</th>
-									<th class="text-end">매도환율(₩)</th>
-									<th class="text-end">정산금액(₩)</th>
-									<th class="text-end">확정손익(₩)</th>
+									<th class="text-end">진입환율(₩)</th>
+									<th class="text-end">투입금액</th>
+									<th class="text-end">원금/확보액</th>
+									<th class="text-center" style="width: 145px;">청산일자</th>
+									<th class="text-end">청산환율(₩)</th>
+									<th class="text-end">정산금액</th>
+									<th class="text-end">확정손익</th>
 									<th class="text-center" style="width: 85px;">관리</th>
 								</tr>
 							</thead>
@@ -359,35 +472,62 @@
 					<h6 class="fw-bold mb-3"><i class="fas fa-sliders-h me-1 text-primary"></i>투자 환경 설정</h6>
 					<form id="settingForm">
 						<div class="mb-3">
-							<label class="form-label fw-bold text-dark small mb-2">💵 기본 매수 외화금액 설정</label>
+							<label class="form-label fw-bold text-dark small mb-2">💵 기본 매수/투입 금액 설정</label>
 							<div class="row g-2">
-								<div class="col-6">
-									<label class="small text-muted mb-1">달러 기본 외화금액 ($)</label>
+								<div class="col-4">
+									<label class="small text-muted mb-1">달러 기본 ($)</label>
 									<input type="number" class="form-control fw-bold" id="input-usd-amount" step="1"
 										required>
 								</div>
-								<div class="col-6">
-									<label class="small text-muted mb-1">엔화 기본 외화금액 (¥)</label>
+								<div class="col-4">
+									<label class="small text-muted mb-1">원화 매도달러($)</label>
+									<input type="number" class="form-control fw-bold" id="input-krw-amount" step="1"
+										required>
+								</div>
+								<div class="col-4">
+									<label class="small text-muted mb-1">엔화 기본 (¥)</label>
 									<input type="number" class="form-control fw-bold" id="input-jpy-amount" step="1"
 										required>
 								</div>
 							</div>
 						</div>
 
+						<!-- 🏦 거래 계좌 목록 (드래그 정렬 + 추가/삭제 칩 UI) -->
 						<div class="mb-3 border-top pt-3">
 							<label class="form-label fw-bold text-dark small mb-1">🏦 거래 계좌 목록</label>
-							<div class="text-muted small mb-2" style="font-size:0.75rem;">사용하는 은행/증권사를 쉼표(,)로 구분해서
-								입력하세요.</div>
-							<input type="text" class="form-control" id="input-finance-list"
-								placeholder="예: 하나은행,토스뱅크,삼성증권" required>
+							<div class="text-muted small mb-2" style="font-size:0.75rem;">
+								칩을 길게 누르거나 드래그하여 순서를 바꿀 수 있습니다. <b>첫 번째 항목</b>이 기본 선택됩니다.
+							</div>
+							<div class="input-group input-group-sm mb-2">
+								<input type="text" class="form-control" id="new-finance-input"
+									placeholder="새 계좌명 입력 (예: 카카오뱅크)"
+									onkeydown="if(event.key==='Enter'){event.preventDefault(); addDraggableTag('finance');}">
+								<button type="button" class="btn btn-outline-primary fw-bold px-3"
+									onclick="addDraggableTag('finance')">
+									<i class="fas fa-plus me-1"></i>추가
+								</button>
+							</div>
+							<div id="finance-tag-list" class="sortable-tag-container"></div>
+							<input type="hidden" id="input-finance-list">
 						</div>
 
+						<!-- 📊 운용 상품 목록 (드래그 정렬 + 추가/삭제 칩 UI) -->
 						<div class="mb-3 border-top pt-3">
 							<label class="form-label fw-bold text-dark small mb-1">📊 운용 상품 목록</label>
-							<div class="text-muted small mb-2" style="font-size:0.75rem;">외화 파킹 및 운용 상품명을 쉼표(,)로 구분해서
-								입력하세요. 첫 번째 항목이 기본값입니다.</div>
-							<input type="text" class="form-control" id="input-product-list"
-								placeholder="예: 현금,외화RP,발행어음,외화예금" required>
+							<div class="text-muted small mb-2" style="font-size:0.75rem;">
+								드래그하여 순서를 변경하세요. <b>첫 번째 항목(보통 '현금')</b>이 기본값이며, 나머지 항목은 운용중 잠금 처리됩니다.
+							</div>
+							<div class="input-group input-group-sm mb-2">
+								<input type="text" class="form-control" id="new-product-input"
+									placeholder="새 상품명 입력 (예: 외화RP)"
+									onkeydown="if(event.key==='Enter'){event.preventDefault(); addDraggableTag('product');}">
+								<button type="button" class="btn btn-outline-primary fw-bold px-3"
+									onclick="addDraggableTag('product')">
+									<i class="fas fa-plus me-1"></i>추가
+								</button>
+							</div>
+							<div id="product-tag-list" class="sortable-tag-container"></div>
+							<input type="hidden" id="input-product-list">
 						</div>
 
 						<button type="submit" class="btn btn-dark w-100 py-2 fw-bold rounded-3 mt-2">설정 저장</button>
@@ -421,7 +561,7 @@
 								style="cursor: pointer;" required></select>
 						</div>
 						<div class="mb-2">
-							<label class="form-label small fw-bold text-muted mb-1">매수 일자</label>
+							<label class="form-label small fw-bold text-muted mb-1" id="label-date-title">매수 일자</label>
 							<input type="text" class="form-control form-control-lg flatpickr bg-white" id="form-date"
 								placeholder="날짜 및 시간 선택" style="cursor: pointer;" step="1" required>
 						</div>
@@ -437,7 +577,7 @@
 								oninput="calculateTotalBuy()" required>
 						</div>
 						<div class="mb-2">
-							<label class="form-label small fw-bold text-muted mb-1">매수금(₩)</label>
+							<label class="form-label small fw-bold text-muted mb-1" id="label-totalbuy">매수금(₩)</label>
 							<input type="number" class="form-control form-control-lg bg-light fw-bold text-primary"
 								id="form-totalbuy" step="1" required>
 						</div>

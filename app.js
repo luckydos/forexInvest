@@ -25,20 +25,23 @@ window.db = db;
 window.fs = { collection, addDoc, updateDoc, deleteDoc, doc, onSnapshot, getDoc, setDoc, query, orderBy };
 window.auth = auth;
 
-// 전역 상태 관리
+// 전역 상태 관리 (달러 -> 원화 -> 엔화)
 let isRateLoaded = false;
 let currentRateSource = { source: 'loading', time: '' };
 
 let globalData = {
 	usd: { currentPrice: 1357.67, history: [] },
+	krw: { currentPrice: 1357.67, history: [] },
 	jpy: { currentPrice: 915.20, history: [] },
 	soldHistory: [],
 	profitSummary: {
 		carryOverUsdProfit: 0,
+		carryOverKrwProfit: 0,
 		carryOverJpyProfit: 0
 	},
 	settings: {
 		USD_DEFAULT_AMOUNT: 1000,
+		KRW_DEFAULT_AMOUNT: 1000,
 		JPY_DEFAULT_AMOUNT: 100000,
 		FINANCE_LIST: "하나은행,토스뱅크,삼성증권,스위치원,국민은행,신한은행,테더",
 		PRODUCT_LIST: "현금,외화RP,발행어음,외화예금,미국주식"
@@ -50,6 +53,12 @@ let currentSoldFilter = 'all';
 let currentSoldPage = 1;
 let currentSoldPageSize = 10;
 let selectedSoldIds = new Set();
+
+// 설정 탭 드래그 정렬 상태 배열 및 Sortable 인스턴스
+let financeTagItems = [];
+let productTagItems = [];
+let financeSortable = null;
+let productSortable = null;
 
 function escapeHtml(unsafe) {
 	if (unsafe == null) return '';
@@ -119,7 +128,7 @@ onAuthStateChanged(auth, (user) => {
 	}
 });
 
-// 🔄 GAS 캐시 서버 연동 및 환율 수신
+// 🔄 GAS 캐시 서버 연동 및 환율 수신 (DB 읽기 0회)
 window.refreshCurrentRates = async function () {
 	isRateLoaded = false;
 	renderDashboard(globalData);
@@ -135,7 +144,9 @@ window.refreshCurrentRates = async function () {
 		const jpyRate = data.jpykrw?.price;
 
 		if (usdRate && jpyRate) {
-			globalData.usd.currentPrice = Number(usdRate.toFixed(2));
+			const fixedUsd = Number(usdRate.toFixed(2));
+			globalData.usd.currentPrice = fixedUsd;
+			globalData.krw.currentPrice = fixedUsd;
 			globalData.jpy.currentPrice = Number(jpyRate.toFixed(2));
 
 			let timeStr = "";
@@ -160,7 +171,9 @@ window.refreshCurrentRates = async function () {
 			const altRes = await fetch("https://open.er-api.com/v6/latest/USD");
 			const altData = await altRes.json();
 			if (altData?.rates) {
-				globalData.usd.currentPrice = Number(altData.rates.KRW.toFixed(2));
+				const fixedUsd = Number(altData.rates.KRW.toFixed(2));
+				globalData.usd.currentPrice = fixedUsd;
+				globalData.krw.currentPrice = fixedUsd;
 				globalData.jpy.currentPrice = Number(((altData.rates.KRW / altData.rates.JPY) * 100).toFixed(2));
 
 				const now = new Date();
@@ -197,17 +210,19 @@ function initFirebaseListeners() {
 		}
 	});
 
-	// 2. 누적 이월 손익 전용 DB 리스너 (summary/profit) - 설정과 완벽 분리
+	// 2. 누적 이월 손익 전용 DB 리스너 (summary/profit)
 	onSnapshot(doc(window.db, "summary", "profit"), (docSnap) => {
 		if (docSnap.exists()) {
 			const data = docSnap.data();
 			globalData.profitSummary = {
 				carryOverUsdProfit: Number(data.carryOverUsdProfit) || 0,
+				carryOverKrwProfit: Number(data.carryOverKrwProfit) || 0,
 				carryOverJpyProfit: Number(data.carryOverJpyProfit) || 0
 			};
 		} else {
 			const defaultProfitSummary = {
 				carryOverUsdProfit: 0,
+				carryOverKrwProfit: 0,
 				carryOverJpyProfit: 0,
 				updatedAt: Date.now()
 			};
@@ -221,8 +236,9 @@ function initFirebaseListeners() {
 	const qTrades = query(collection(window.db, "investments"), orderBy("createdAt", "desc"));
 	onSnapshot(qTrades, (snapshot) => {
 		const usdList = [];
+		const krwList = [];
 		const jpyList = [];
-		let usdNo = 1, jpyNo = 1;
+		let usdNo = 1, krwNo = 1, jpyNo = 1;
 
 		const docs = [];
 		snapshot.forEach(d => docs.push({ id: d.id, ...d.data() }));
@@ -231,12 +247,15 @@ function initFirebaseListeners() {
 		docs.forEach(item => {
 			if (item.type === 'usd') {
 				usdList.push({ ...item, no: usdNo++ });
+			} else if (item.type === 'krw') {
+				krwList.push({ ...item, no: krwNo++ });
 			} else if (item.type === 'jpy') {
 				jpyList.push({ ...item, no: jpyNo++ });
 			}
 		});
 
 		globalData.usd.history = usdList.reverse();
+		globalData.krw.history = krwList.reverse();
 		globalData.jpy.history = jpyList.reverse();
 
 		localStorage.setItem('forex_invest_cache', JSON.stringify(globalData));
@@ -287,52 +306,145 @@ function hideLoading() {
 	document.getElementById('loading').style.display = 'none';
 }
 
+// ======================== 설정 탭 드래그 칩 렌더링 & 제어 ========================
+function renderDraggableTags(category) {
+	const isFinance = category === 'finance';
+	const items = isFinance ? financeTagItems : productTagItems;
+	const container = document.getElementById(isFinance ? 'finance-tag-list' : 'product-tag-list');
+	const hiddenInput = document.getElementById(isFinance ? 'input-finance-list' : 'input-product-list');
+
+	if (!container) return;
+	if (hiddenInput) hiddenInput.value = items.join(',');
+
+	container.innerHTML = items.map((item, idx) => `
+		<div class="draggable-tag-item" data-value="${escapeHtml(item)}">
+			<i class="fas fa-grip-vertical drag-handle"></i>
+			<span>${escapeHtml(item)}</span>
+			<button type="button" class="btn-remove-tag" onclick="removeDraggableTag('${category}', ${idx})" title="삭제">
+				<i class="fas fa-times"></i>
+			</button>
+		</div>
+	`).join('');
+
+	// SortableJS 초기화 (모바일 터치 및 PC 드래그 지원)
+	if (typeof Sortable !== 'undefined') {
+		if (isFinance) {
+			if (financeSortable) financeSortable.destroy();
+			financeSortable = new Sortable(container, {
+				animation: 150,
+				ghostClass: 'sortable-ghost',
+				chosenClass: 'sortable-chosen',
+				delay: 80,
+				delayOnTouchOnly: true,
+				onEnd: () => syncTagOrderFromDom('finance')
+			});
+		} else {
+			if (productSortable) productSortable.destroy();
+			productSortable = new Sortable(container, {
+				animation: 150,
+				ghostClass: 'sortable-ghost',
+				chosenClass: 'sortable-chosen',
+				delay: 80,
+				delayOnTouchOnly: true,
+				onEnd: () => syncTagOrderFromDom('product')
+			});
+		}
+	}
+}
+
+function syncTagOrderFromDom(category) {
+	const isFinance = category === 'finance';
+	const container = document.getElementById(isFinance ? 'finance-tag-list' : 'product-tag-list');
+	const hiddenInput = document.getElementById(isFinance ? 'input-finance-list' : 'input-product-list');
+	if (!container) return;
+
+	const newOrder = Array.from(container.querySelectorAll('.draggable-tag-item'))
+		.map(el => el.getAttribute('data-value'))
+		.filter(Boolean);
+
+	if (isFinance) financeTagItems = newOrder;
+	else productTagItems = newOrder;
+
+	if (hiddenInput) hiddenInput.value = newOrder.join(',');
+	// 삭제 버튼 인덱스 동기화를 위해 재렌더링
+	renderDraggableTags(category);
+}
+
+window.addDraggableTag = function (category) {
+	const isFinance = category === 'finance';
+	const inputEl = document.getElementById(isFinance ? 'new-finance-input' : 'new-product-input');
+	const rawVal = (inputEl?.value || '').trim().replace(/,/g, '');
+	if (!rawVal) return;
+
+	const targetArr = isFinance ? financeTagItems : productTagItems;
+	if (targetArr.includes(rawVal)) {
+		Swal.fire({ icon: 'info', title: '이미 등록된 항목입니다.', timer: 1200, showConfirmButton: false });
+		inputEl.value = '';
+		return;
+	}
+
+	targetArr.push(rawVal);
+	inputEl.value = '';
+	renderDraggableTags(category);
+};
+
+window.removeDraggableTag = function (category, index) {
+	const isFinance = category === 'finance';
+	const targetArr = isFinance ? financeTagItems : productTagItems;
+	if (targetArr.length <= 1) {
+		Swal.fire({ icon: 'warning', title: '최소 1개 이상의 항목이 필요합니다.', timer: 1400, showConfirmButton: false });
+		return;
+	}
+	targetArr.splice(index, 1);
+	renderDraggableTags(category);
+};
+
 function applySettingsToInputs() {
 	if (!globalData || !globalData.settings) return;
 
 	const usdInput = document.getElementById('input-usd-amount');
+	const krwInput = document.getElementById('input-krw-amount');
 	const jpyInput = document.getElementById('input-jpy-amount');
 	if (usdInput) usdInput.value = Number(globalData.settings.USD_DEFAULT_AMOUNT) || 1000;
+	if (krwInput) krwInput.value = Number(globalData.settings.KRW_DEFAULT_AMOUNT) || 1000;
 	if (jpyInput) jpyInput.value = Number(globalData.settings.JPY_DEFAULT_AMOUNT) || 100000;
 
 	const financeListStr = globalData.settings.FINANCE_LIST || "하나은행,토스뱅크,삼성증권";
-	const finInput = document.getElementById('input-finance-list');
-	if (finInput) finInput.value = financeListStr;
+	financeTagItems = financeListStr.split(',').map(v => v.trim()).filter(Boolean);
+	renderDraggableTags('finance');
 
 	const financeSelect = document.getElementById('form-finance');
 	if (financeSelect) {
 		const currentSelected = financeSelect.value;
 		financeSelect.innerHTML = '';
-		financeListStr.split(',').forEach(item => {
-			const val = item.trim();
-			if (val) {
-				const opt = document.createElement('option');
-				opt.value = val;
-				opt.innerText = val;
-				financeSelect.appendChild(opt);
-			}
+		financeTagItems.forEach(val => {
+			const opt = document.createElement('option');
+			opt.value = val;
+			opt.innerText = val;
+			financeSelect.appendChild(opt);
 		});
-		if (currentSelected) financeSelect.value = currentSelected;
+		if (currentSelected && financeTagItems.includes(currentSelected)) {
+			financeSelect.value = currentSelected;
+		}
 	}
 
 	const productListStr = globalData.settings.PRODUCT_LIST || "현금,외화RP,발행어음,외화예금,미국주식";
-	const prodInput = document.getElementById('input-product-list');
-	if (prodInput) prodInput.value = productListStr;
+	productTagItems = productListStr.split(',').map(v => v.trim()).filter(Boolean);
+	renderDraggableTags('product');
 
 	const productSelect = document.getElementById('form-product');
 	if (productSelect) {
 		const currentSelected = productSelect.value;
 		productSelect.innerHTML = '';
-		productListStr.split(',').forEach(item => {
-			const val = item.trim();
-			if (val) {
-				const opt = document.createElement('option');
-				opt.value = val;
-				opt.innerText = val;
-				productSelect.appendChild(opt);
-			}
+		productTagItems.forEach(val => {
+			const opt = document.createElement('option');
+			opt.value = val;
+			opt.innerText = val;
+			productSelect.appendChild(opt);
 		});
-		if (currentSelected) productSelect.value = currentSelected;
+		if (currentSelected && productTagItems.includes(currentSelected)) {
+			productSelect.value = currentSelected;
+		}
 	}
 }
 
@@ -340,11 +452,12 @@ function renderDashboard(data) {
 	if (!data || !data.settings) return;
 	applySettingsToInputs();
 	renderCurrencySection('usd', data.usd);
+	renderKrwSection(data.krw);
 	renderCurrencySection('jpy', data.jpy);
 	processAndRenderSoldData();
 }
 
-// 💵 달러 / 엔화 렌더링
+// 💵 달러 / 💴 엔화 렌더링 (원화 -> 외화 매수 후 환율 상승 시 원화 익절)
 function renderCurrencySection(type, currencyData) {
 	const current = Number(currencyData.currentPrice) || 0;
 	const history = currencyData.history || [];
@@ -504,35 +617,196 @@ function renderCurrencySection(type, currencyData) {
 	}
 }
 
+// 🇰🇷 원화(KRW) 투자 렌더링 (달러 매도 -> 원화 확보 -> 환율 하락 시 달러 재매수 익절)
+function renderKrwSection(krwData) {
+	const current = Number(globalData.usd.currentPrice) || Number(krwData.currentPrice) || 0;
+	const history = krwData.history || [];
+	const tbody = document.getElementById('krw-table-body');
+	const mDiv = document.getElementById('krw-mobile-list');
+	tbody.innerHTML = '';
+	mDiv.innerHTML = '';
+
+	let sumSoldUsd = 0;        // 매도(투입)한 달러 합계 ($)
+	let sumHeldKrw = 0;        // 확보 중인 원화 합계 (₩)
+	let sumEvalUsd = 0;        // 현재 환율로 재매수 가능한 달러 합계 ($)
+
+	if (history.length === 0) {
+		tbody.innerHTML = `<tr><td colspan="11" class="text-center text-muted py-4">누적된 원화 투자 기록이 없습니다.</td></tr>`;
+		mDiv.innerHTML = `<div class="text-center text-muted py-4">누적된 원화 투자 기록이 없습니다.</div>`;
+	} else {
+		history.forEach(item => {
+			const buyPrice = Number(item.buyPrice) || 0;           // 진입 당시 환율 (달러 매도 환율)
+			const soldUsd = Number(item.foreignAmount) || 0;       // 매도한 달러 ($)
+			const heldKrw = Number(item.totalBuy) || 0;            // 확보된 원화 (₩)
+			const safeFinance = escapeHtml(item.finance);
+			const safeProduct = escapeHtml(item.product || '현금');
+			const safeDateText = escapeHtml(item.date || '-');
+			const financeStrEscaped = safeFinance.replace(/'/g, "\\'");
+			const productStrEscaped = safeProduct.replace(/'/g, "\\'");
+
+			const isLocked = safeProduct && safeProduct !== '현금';
+
+			sumSoldUsd += soldUsd;
+			sumHeldKrw += heldKrw;
+
+			const evalUsd = current > 0 ? Number((heldKrw / current).toFixed(2)) : soldUsd;
+			const profitUsd = Number((evalUsd - soldUsd).toFixed(2));
+			sumEvalUsd += evalUsd;
+
+			const profitRate = soldUsd > 0 ? ((profitUsd / soldUsd) * 100).toFixed(2) : "0.00";
+			const isProfit = profitUsd > 0;
+
+			let positionActionHtml = "";
+			let profitAmtText = "";
+			let profitRateText = "";
+			let valuationText = "";
+
+			if (!isRateLoaded) {
+				positionActionHtml = `<span class="skeleton-loading" style="width: 90px; height: 28px;"></span>`;
+				profitAmtText = `<span class="skeleton-loading" style="width: 60px;"></span>`;
+				profitRateText = `<span class="skeleton-loading" style="width: 45px;"></span>`;
+				valuationText = `<span class="skeleton-loading" style="width: 70px;"></span>`;
+			} else {
+				valuationText = "$" + evalUsd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+				profitAmtText = (profitUsd >= 0 ? '+$' : '-$') + Math.abs(profitUsd).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+				profitRateText = (profitUsd >= 0 ? '+' : '') + profitRate + '%';
+
+				if (isLocked) {
+					positionActionHtml = `<span class="badge-status-locked shadow-sm"><i class="fas fa-lock" style="font-size:0.75rem;"></i><span>${safeProduct} 운용중</span></span>`;
+				} else if (isProfit) {
+					positionActionHtml = `<button type="button" class="btn-position-sell-action krw-buyback shadow-sm" onclick="executeSale('krw', '${item.id}', ${current})"><i class="fas fa-coins" style="font-size:0.8rem;"></i>재매수 실행 <i class="fas fa-chevron-right" style="font-size:0.7rem;"></i></button>`;
+				} else {
+					positionActionHtml = `<button type="button" class="badge-status-hold shadow-sm" onclick="confirmHoldSale('krw', '${item.id}', ${current})" title="현재 환율 기준 손익은 마이너스이지만 실제 체결가로 달러 재매수 처리"><i class="fas fa-hourglass-half" style="font-size:0.75rem;"></i>재매수 대기</button>`;
+				}
+			}
+
+			const stockClass = !isRateLoaded ? '' : (profitUsd > 0 ? 'stock-up' : (profitUsd < 0 ? 'stock-down' : 'stock-stable'));
+
+			const editTools = `
+				<button type="button" class="btn btn-outline-primary btn-action-icon" title="수정" onclick="openEditModal('krw', '${item.id}', '${safeDateText}', ${buyPrice}, ${soldUsd}, ${heldKrw}, '${financeStrEscaped}', '${productStrEscaped}')"><i class="fas fa-edit"></i></button>
+				<button type="button" class="btn btn-outline-danger btn-action-icon ms-1" title="삭제" onclick="deleteRecord('${item.id}')"><i class="fas fa-trash-alt"></i></button>
+			`;
+
+			const tr = document.createElement('tr');
+			if (isRateLoaded && isProfit && !isLocked) tr.style.backgroundColor = '#f8fdfb';
+			tr.innerHTML = `
+				<td class="text-center text-muted fw-bold">${item.no}</td>
+				<td class="text-center">${getFinanceBadge(safeFinance)}</td>
+				<td class="text-center">${safeDateText}</td>
+				<td class="text-end">${buyPrice.toLocaleString(undefined, { maximumFractionDigits: 2 })}원</td>
+				<td class="text-end fw-bold">$${soldUsd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+				<td class="text-end">${heldKrw.toLocaleString()}원</td>
+				<td class="text-end">${valuationText}</td>
+				<td class="text-end ${stockClass}">${profitAmtText}</td>
+				<td class="text-end ${stockClass}">${profitRateText}</td>
+				<td class="text-center">${positionActionHtml}</td>
+				<td class="text-center"><div class="d-inline-flex justify-content-center align-items-center">${editTools}</div></td>
+			`;
+			tbody.appendChild(tr);
+
+			const mCard = document.createElement('div');
+			mCard.className = 'mobile-record-card' + (isRateLoaded && isProfit && !isLocked ? ' profit-active-krw' : '');
+			mCard.innerHTML = `
+				<div class="d-flex justify-content-between align-items-center mb-3 border-bottom pb-2">
+					<span class="fw-bold text-secondary fs-6 d-flex align-items-center">
+						No.${item.no} <span class="ms-2">${getFinanceBadge(safeFinance)}</span>
+					</span>
+					<div>${positionActionHtml}</div>
+				</div>
+				<div class="row g-2 small text-dark mb-3">
+					<div class="col-6"><div class="text-muted mb-1" style="font-size:0.75rem;">진입일자</div><div class="fw-bold">${safeDateText.replace(' ', '<br>')}</div></div>
+					<div class="col-6"><div class="text-muted mb-1" style="font-size:0.75rem;">진입환율(₩)</div><div class="fw-bold">${buyPrice.toLocaleString()}원</div></div>
+					<div class="col-6"><div class="text-muted mb-1" style="font-size:0.75rem;">매도달러($)</div><div class="fw-bold">$${soldUsd.toLocaleString()}</div></div>
+					<div class="col-6"><div class="text-muted mb-1" style="font-size:0.75rem;">확보원화(₩)</div><div class="fw-bold">${heldKrw.toLocaleString()}원</div></div>
+					<div class="col-12"><div class="text-muted mb-1" style="font-size:0.75rem;">현재 재매수 평가($)</div><div class="fw-bold">${valuationText}</div></div>
+				</div>
+				<div class="d-flex justify-content-between align-items-center border-top pt-2 mt-1">
+					<div class="lh-sm">
+						<span class="small text-muted" style="font-size:0.75rem;">손익: </span>
+						<span class="${stockClass} fw-bold">${profitAmtText}</span>
+						<span class="${stockClass} small">(${profitRateText})</span>
+					</div>
+					<div class="d-flex align-items-center">${editTools}</div>
+				</div>
+			`;
+			mDiv.appendChild(mCard);
+		});
+	}
+
+	const avgSellPrice = sumSoldUsd > 0 ? (sumHeldKrw / sumSoldUsd) : 0;
+
+	document.getElementById('krw-total-asset').innerText = '🇰🇷 KRW ' + Math.round(sumHeldKrw).toLocaleString() + '원';
+	document.getElementById('krw-sum-usd').innerText = '$' + sumSoldUsd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+	document.getElementById('krw-avg-buy').innerText = avgSellPrice.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + '원';
+
+	const valEl = document.getElementById('krw-current-valuation');
+	const rateEl = document.getElementById('krw-current-rate');
+	const badgeEl = document.getElementById('krw-rate-badge');
+	const badgeTextEl = document.getElementById('krw-rate-source-text');
+	const profitAmtEl = document.getElementById('krw-total-profit-amt');
+	const profitRateEl = document.getElementById('krw-total-profit-rate');
+	const profitContainer = document.getElementById('krw-total-profit-container');
+
+	if (!isRateLoaded) {
+		valEl.innerHTML = `<span class="skeleton-loading" style="width: 100px;"></span>`;
+		rateEl.innerHTML = `<span class="skeleton-loading" style="width: 80px;"></span>`;
+		badgeEl.className = 'source-badge';
+		badgeTextEl.innerText = "환율 확인 중...";
+		profitAmtEl.innerHTML = `<span class="skeleton-loading" style="width: 85px;"></span>`;
+		profitRateEl.innerHTML = `<span class="skeleton-loading" style="width: 50px;"></span>`;
+		profitContainer.className = 'profit-footer-value';
+	} else {
+		valEl.innerText = '$' + sumEvalUsd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+		rateEl.innerText = current.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + '원';
+		badgeEl.className = 'source-badge ' + (currentRateSource.source === 'yahoo' ? 'badge-yahoo' : 'badge-backup');
+		badgeTextEl.innerText = currentRateSource.badgeText;
+
+		const totalProfitUsd = Number((sumEvalUsd - sumSoldUsd).toFixed(2));
+		const totalProfitRate = sumSoldUsd > 0 ? ((totalProfitUsd / sumSoldUsd) * 100).toFixed(2) : "0.00";
+		const sign = totalProfitUsd > 0 ? '+' : '';
+
+		profitAmtEl.innerText = `${totalProfitUsd >= 0 ? '+$' : '-$'}${Math.abs(totalProfitUsd).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+		profitRateEl.innerText = `(${sign}${totalProfitRate}%)`;
+
+		profitContainer.className = 'profit-footer-value ' + (totalProfitUsd > 0 ? 'profit-up' : (totalProfitUsd < 0 ? 'profit-down' : 'profit-zero'));
+	}
+}
+
 // 💰 실현 손익 처리 및 이월 누적 합산 렌더링
 function processAndRenderSoldData() {
 	const soldList = globalData.soldHistory || [];
-	const carryUsd = globalData.profitSummary?.carryOverUsdProfit || 0;
-	const carryJpy = globalData.profitSummary?.carryOverJpyProfit || 0;
-	const totalCarry = carryUsd + carryJpy;
+	const carryUsd = Number(globalData.profitSummary?.carryOverUsdProfit) || 0;
+	const carryKrw = Number(globalData.profitSummary?.carryOverKrwProfit) || 0; // 달러($) 단위
+	const carryJpy = Number(globalData.profitSummary?.carryOverJpyProfit) || 0;
+	const totalCarryWon = carryUsd + carryJpy;
 
-	let curUsdProfit = 0, curJpyProfit = 0;
+	let curUsdProfit = 0, curKrwProfit = 0, curJpyProfit = 0;
 	soldList.forEach(item => {
-		if (item.type === '달러') curUsdProfit += item.profit;
-		if (item.type === '엔화') curJpyProfit += item.profit;
+		if (item.type === '달러') curUsdProfit += Number(item.profit) || 0;
+		if (item.type === '원화') curKrwProfit += Number(item.profit) || 0;
+		if (item.type === '엔화') curJpyProfit += Number(item.profit) || 0;
 	});
 
-	const totalAccumulated = totalCarry + curUsdProfit + curJpyProfit;
+	const totalWonAccumulated = totalCarryWon + curUsdProfit + curJpyProfit;
 	const totalUsdAccumulated = carryUsd + curUsdProfit;
+	const totalKrwAccumulated = Number((carryKrw + curKrwProfit).toFixed(2));
 	const totalJpyAccumulated = carryJpy + curJpyProfit;
 
-	document.getElementById('total-accumulated-profit').innerText = (totalAccumulated >= 0 ? '+' : '') + totalAccumulated.toLocaleString() + "원";
-	document.getElementById('usd-accumulated-profit').innerText = (totalUsdAccumulated >= 0 ? '+' : '') + totalUsdAccumulated.toLocaleString() + "원";
-	document.getElementById('jpy-accumulated-profit').innerText = (totalJpyAccumulated >= 0 ? '+' : '') + totalJpyAccumulated.toLocaleString() + "원";
+	document.getElementById('total-accumulated-profit').innerText = (totalWonAccumulated >= 0 ? '+' : '') + Math.round(totalWonAccumulated).toLocaleString() + "원";
+	document.getElementById('usd-accumulated-profit').innerText = (totalUsdAccumulated >= 0 ? '+' : '') + Math.round(totalUsdAccumulated).toLocaleString() + "원";
+	document.getElementById('krw-accumulated-profit').innerText = (totalKrwAccumulated >= 0 ? '+$' : '-$') + Math.abs(totalKrwAccumulated).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+	document.getElementById('jpy-accumulated-profit').innerText = (totalJpyAccumulated >= 0 ? '+' : '') + Math.round(totalJpyAccumulated).toLocaleString() + "원";
 
 	// 보조 텍스트 (이월 금액 표시)
 	const totalCarryEl = document.getElementById('total-carry-over-subtext');
 	const usdCarryEl = document.getElementById('usd-carry-over-subtext');
+	const krwCarryEl = document.getElementById('krw-carry-over-subtext');
 	const jpyCarryEl = document.getElementById('jpy-carry-over-subtext');
 
-	if (totalCarryEl) totalCarryEl.innerText = `(이월 합산: ${(totalCarry >= 0 ? '+' : '')}${totalCarry.toLocaleString()}원)`;
-	if (usdCarryEl) usdCarryEl.innerText = `(이월: ${(carryUsd >= 0 ? '+' : '')}${carryUsd.toLocaleString()}원)`;
-	if (jpyCarryEl) jpyCarryEl.innerText = `(이월: ${(carryJpy >= 0 ? '+' : '')}${carryJpy.toLocaleString()}원)`;
+	if (totalCarryEl) totalCarryEl.innerText = `(이월 합계: ${(totalCarryWon >= 0 ? '+' : '')}${Math.round(totalCarryWon).toLocaleString()}원)`;
+	if (usdCarryEl) usdCarryEl.innerText = `(이월: ${(carryUsd >= 0 ? '+' : '')}${Math.round(carryUsd).toLocaleString()}원)`;
+	if (krwCarryEl) krwCarryEl.innerText = `(이월: ${(carryKrw >= 0 ? '+$' : '-$')}${Math.abs(carryKrw).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`;
+	if (jpyCarryEl) jpyCarryEl.innerText = `(이월: ${(carryJpy >= 0 ? '+' : '')}${Math.round(carryJpy).toLocaleString()}원)`;
 
 	let filteredList = soldList;
 	if (currentSoldFilter !== 'all') filteredList = soldList.filter(item => item.type === currentSoldFilter);
@@ -559,28 +833,53 @@ function processAndRenderSoldData() {
 	} else {
 		pagedList.forEach(item => {
 			const displayNo = item.no;
+			const isKrwInvest = item.type === '원화';
 			const profitClass = item.profit > 0 ? 'stock-up' : (item.profit < 0 ? 'stock-down' : 'stock-stable');
 			const profitSign = item.profit >= 0 ? '+' : '';
 
 			const buyTotal = Number(item.totalBuy) || 0;
+			const amountVal = Number(item.amount) || 0;
 			const profitVal = Number(item.profit) || 0;
-			const profitRate = buyTotal > 0 ? ((profitVal / buyTotal) * 100).toFixed(2) : "0.00";
-			const rateText = `(${profitSign}${profitRate}%)`;
-			const unitIcon = item.type === '달러' ? '\$' : '¥';
 
-			const badgeBorderColor = item.type === '달러' ? '#0d6efd' : '#dc3545';
-			const textBadgeHtml = `<span class="shadow-sm" style="height: 28px; padding: 0 12px 0 10px; font-size: 0.8rem; font-weight: 700; border-radius: 30px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; box-sizing: border-box; background-color: #ffffff; border: 1px solid ${badgeBorderColor}; color: ${badgeBorderColor}; letter-spacing: -0.02em;"><span>${item.type === '달러' ? '💵' : '💴'}</span><span>${item.type}</span></span>`;
+			const basePrincipal = isKrwInvest ? amountVal : buyTotal;
+			const profitRate = basePrincipal > 0 ? ((profitVal / basePrincipal) * 100).toFixed(2) : "0.00";
+			const rateText = `(${profitSign}${profitRate}%)`;
+
+			let unitIcon = '¥';
+			let badgeBorderColor = '#dc3545';
+			let badgeEmoji = '💴';
+			if (item.type === '달러') {
+				unitIcon = '\$';
+				badgeBorderColor = '#0d6efd';
+				badgeEmoji = '💵';
+			} else if (isKrwInvest) {
+				unitIcon = '\$';
+				badgeBorderColor = '#198754';
+				badgeEmoji = '🇰🇷';
+			}
+
+			const textBadgeHtml = `<span class="shadow-sm" style="height: 28px; padding: 0 12px 0 10px; font-size: 0.8rem; font-weight: 700; border-radius: 30px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; box-sizing: border-box; background-color: #ffffff; border: 1px solid ${badgeBorderColor}; color: ${badgeBorderColor}; letter-spacing: -0.02em;"><span>${badgeEmoji}</span><span>${item.type}</span></span>`;
 
 			const safeFinance = escapeHtml(item.finance);
 			const safeBuyDate = escapeHtml(item.buyDate);
 			const safeSellDate = escapeHtml(item.sellDate);
 			const isChecked = selectedSoldIds.has(item.id);
 
-			// 행별 관리 도구: 되돌리기 버튼 및 스마트 삭제 버튼
 			const soldActionTools = `
 				<button type="button" class="btn btn-outline-warning btn-action-icon me-1 text-dark" title="보유 내역으로 되돌리기" onclick="restoreSoldRecord('${item.id}')"><i class="fas fa-undo"></i></button>
 				<button type="button" class="btn btn-outline-danger btn-action-icon" title="이월 또는 삭제" onclick="deleteSingleHistoryRecord('${item.id}')"><i class="fas fa-trash-alt"></i></button>
 			`;
+
+			const amountDisplay = isKrwInvest
+				? `$${amountVal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+				: `${unitIcon}${amountVal.toLocaleString()}`;
+			const totalBuyDisplay = `${buyTotal.toLocaleString()}원`;
+			const totalSellDisplay = isKrwInvest
+				? `$${Number(item.totalSell).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+				: `${Number(item.totalSell).toLocaleString()}원`;
+			const profitDisplay = isKrwInvest
+				? `${profitVal >= 0 ? '+$' : '-$'}${Math.abs(profitVal).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+				: `${profitSign}${profitVal.toLocaleString()}원`;
 
 			const tr = document.createElement('tr');
 			if (isChecked) tr.classList.add('table-active');
@@ -593,20 +892,19 @@ function processAndRenderSoldData() {
 				<td class="text-center">${textBadgeHtml}</td>
 				<td class="text-center">${safeBuyDate}</td>
 				<td class="text-end">${item.buyPrice.toLocaleString()}원</td>
-				<td class="text-end fw-bold">${unitIcon}${item.amount.toLocaleString()}</td>
-				<td class="text-end">${item.totalBuy.toLocaleString()}원</td>
+				<td class="text-end fw-bold">${amountDisplay}</td>
+				<td class="text-end">${totalBuyDisplay}</td>
 				<td class="text-center">${safeSellDate}</td>
 				<td class="text-end">${item.sellPrice.toLocaleString()}원</td>
-				<td class="text-end">${item.totalSell.toLocaleString()}원</td>
-				<td class="text-end ${profitClass} fw-bold">${profitSign}${item.profit.toLocaleString()}원 <span class="small fw-normal" style="font-size:0.8rem;">${rateText}</span></td>
+				<td class="text-end">${totalSellDisplay}</td>
+				<td class="text-end ${profitClass} fw-bold">${profitDisplay} <span class="small fw-normal" style="font-size:0.8rem;">${rateText}</span></td>
 				<td class="text-center"><div class="d-inline-flex justify-content-center align-items-center">${soldActionTools}</div></td>
 			`;
 			tbody.appendChild(tr);
 
-			const cardBorderColor = item.type === '달러' ? '#0d6efd' : '#dc3545';
 			const mCard = document.createElement('div');
 			mCard.className = 'mobile-record-card';
-			mCard.style.borderLeft = '5px solid ' + cardBorderColor;
+			mCard.style.borderLeft = '5px solid ' + badgeBorderColor;
 			mCard.innerHTML = `
 				<div class="d-flex justify-content-between align-items-center mb-3 border-bottom pb-2">
 					<span class="fw-bold text-dark d-flex align-items-center">
@@ -616,16 +914,16 @@ function processAndRenderSoldData() {
 					<div class="d-flex align-items-center">${soldActionTools}</div>
 				</div>
 				<div class="row g-2 small text-dark mb-3">
-					<div class="col-6"><div class="text-muted mb-1" style="font-size:0.75rem;">매수일자</div><div class="fw-bold">${safeBuyDate.replace(' ', '<br>')}</div></div>
-					<div class="col-6"><div class="text-muted mb-1" style="font-size:0.75rem;">매도일자</div><div class="fw-bold">${safeSellDate.replace(' ', '<br>')}</div></div>
-					<div class="col-6"><div class="text-muted mb-1" style="font-size:0.75rem;">매수환율</div><div class="fw-bold">${item.buyPrice.toLocaleString()}원</div></div>
-					<div class="col-6"><div class="text-muted mb-1" style="font-size:0.75rem;">매도환율</div><div class="fw-bold">${item.sellPrice.toLocaleString()}원</div></div>
-					<div class="col-6"><div class="text-muted mb-1" style="font-size:0.75rem;">매수원금</div><div class="fw-bold">${item.totalBuy.toLocaleString()}원</div></div>
-					<div class="col-6"><div class="text-muted mb-1" style="font-size:0.75rem;">정산금액</div><div class="fw-bold">${item.totalSell.toLocaleString()}원</div></div>
+					<div class="col-6"><div class="text-muted mb-1" style="font-size:0.75rem;">${isKrwInvest ? '진입일자' : '매수일자'}</div><div class="fw-bold">${safeBuyDate.replace(' ', '<br>')}</div></div>
+					<div class="col-6"><div class="text-muted mb-1" style="font-size:0.75rem;">${isKrwInvest ? '재매수일자' : '매도일자'}</div><div class="fw-bold">${safeSellDate.replace(' ', '<br>')}</div></div>
+					<div class="col-6"><div class="text-muted mb-1" style="font-size:0.75rem;">${isKrwInvest ? '진입환율' : '매수환율'}</div><div class="fw-bold">${item.buyPrice.toLocaleString()}원</div></div>
+					<div class="col-6"><div class="text-muted mb-1" style="font-size:0.75rem;">${isKrwInvest ? '재매수환율' : '매도환율'}</div><div class="fw-bold">${item.sellPrice.toLocaleString()}원</div></div>
+					<div class="col-6"><div class="text-muted mb-1" style="font-size:0.75rem;">${isKrwInvest ? '매도달러 / 확보원화' : '매수원금'}</div><div class="fw-bold">${isKrwInvest ? `${amountDisplay} (${totalBuyDisplay})` : totalBuyDisplay}</div></div>
+					<div class="col-6"><div class="text-muted mb-1" style="font-size:0.75rem;">${isKrwInvest ? '재매수 달러' : '정산금액'}</div><div class="fw-bold">${totalSellDisplay}</div></div>
 				</div>
 				<div class="border-top pt-2 mt-1 d-flex justify-content-between align-items-center">
 					<span class="text-muted small">확정 실현손익</span>
-					<span class="${profitClass} fw-bold fs-5">${profitSign}${item.profit.toLocaleString()}원 <span class="small fw-normal fs-6">${rateText}</span></span>
+					<span class="${profitClass} fw-bold fs-5">${profitDisplay} <span class="small fw-normal fs-6">${rateText}</span></span>
 				</div>
 			`;
 			mDiv.appendChild(mCard);
@@ -664,12 +962,16 @@ function updateBatchActionUI() {
 // 실현 손익 스마트 정리 (공통 처리 함수)
 async function executeCleanProcess(targetDocs, scopeTitle) {
 	let targetUsdProfit = 0;
+	let targetKrwProfit = 0;
 	let targetJpyProfit = 0;
+
 	targetDocs.forEach(item => {
-		if (item.type === '달러') targetUsdProfit += item.profit;
-		if (item.type === '엔화') targetJpyProfit += item.profit;
+		if (item.type === '달러') targetUsdProfit += Number(item.profit) || 0;
+		if (item.type === '원화') targetKrwProfit += Number(item.profit) || 0;
+		if (item.type === '엔화') targetJpyProfit += Number(item.profit) || 0;
 	});
-	const totalTargetProfit = targetUsdProfit + targetJpyProfit;
+	const totalTargetWonProfit = targetUsdProfit + targetJpyProfit;
+	targetKrwProfit = Number(targetKrwProfit.toFixed(2));
 
 	const result = await Swal.fire({
 		title: scopeTitle,
@@ -677,8 +979,9 @@ async function executeCleanProcess(targetDocs, scopeTitle) {
 			<div class="text-start small text-secondary mb-3">
 				대상 <b>${targetDocs.length}건</b>의 실현 손익 기록을 목록에서 정리합니다.<br>
 				<span class="text-dark fw-bold">정리 대상 손익 합계:</span> 
-				<b class="${totalTargetProfit >= 0 ? 'text-danger' : 'text-primary'}">${totalTargetProfit >= 0 ? '+' : ''}${totalTargetProfit.toLocaleString()}원</b>
-				<br><span style="font-size:0.75rem;">(달러: ${targetUsdProfit.toLocaleString()}원 / 엔화: ${targetJpyProfit.toLocaleString()}원)</span>
+				<b class="${totalTargetWonProfit >= 0 ? 'text-danger' : 'text-primary'}">${totalTargetWonProfit >= 0 ? '+' : ''}${Math.round(totalTargetWonProfit).toLocaleString()}원</b>
+				/ <b class="text-success">${targetKrwProfit >= 0 ? '+$' : '-$'}${Math.abs(targetKrwProfit).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b>
+				<br><span style="font-size:0.75rem;">(달러: ${Math.round(targetUsdProfit).toLocaleString()}원 / 원화투자: $${targetKrwProfit.toFixed(2)} / 엔화: ${Math.round(targetJpyProfit).toLocaleString()}원)</span>
 			</div>
 			<div class="alert alert-light border small text-start p-2 mb-0">
 				<b>• 이월 합산 후 삭제 (추천):</b> 상단 총 누적 손익 통계는 그대로 보존되며 목록만 깔끔하게 비워집니다.<br>
@@ -700,13 +1003,16 @@ async function executeCleanProcess(targetDocs, scopeTitle) {
 		showLoading("이월 누적 손익으로 이관 및 목록 정리 중...");
 		try {
 			const curCarryUsd = Number(globalData.profitSummary?.carryOverUsdProfit) || 0;
+			const curCarryKrw = Number(globalData.profitSummary?.carryOverKrwProfit) || 0;
 			const curCarryJpy = Number(globalData.profitSummary?.carryOverJpyProfit) || 0;
 
 			const newCarryUsd = curCarryUsd + targetUsdProfit;
+			const newCarryKrw = Number((curCarryKrw + targetKrwProfit).toFixed(2));
 			const newCarryJpy = curCarryJpy + targetJpyProfit;
 
 			await window.fs.setDoc(window.fs.doc(window.db, "summary", "profit"), {
 				carryOverUsdProfit: newCarryUsd,
+				carryOverKrwProfit: newCarryKrw,
 				carryOverJpyProfit: newCarryJpy,
 				updatedAt: Date.now()
 			});
@@ -721,7 +1027,7 @@ async function executeCleanProcess(targetDocs, scopeTitle) {
 			Swal.fire({
 				icon: 'success',
 				title: '이월 정리 완료',
-				text: `총 ${totalTargetProfit.toLocaleString()}원이 이월 손익에 합산되었으며 목록이 깨끗해졌습니다.`,
+				text: `이월 손익에 안전하게 합산되었으며 목록이 정리되었습니다.`,
 				confirmButtonText: '확인'
 			});
 		} catch (err) {
@@ -751,7 +1057,6 @@ async function executeCleanProcess(targetDocs, scopeTitle) {
 	}
 }
 
-// 상단 버튼 일괄 정리 호출부
 window.batchCleanSoldHistory = async function (isCleanAll = false) {
 	const soldList = globalData.soldHistory || [];
 	let targetDocs = [];
@@ -778,7 +1083,6 @@ window.batchCleanSoldHistory = async function (isCleanAll = false) {
 	}
 };
 
-// 행별 개별 삭제 버튼 클릭 시 스마트 팝업 연동
 window.deleteSingleHistoryRecord = async function (docId) {
 	const item = (globalData.soldHistory || []).find(d => d.id === docId);
 	if (!item) {
@@ -788,9 +1092,10 @@ window.deleteSingleHistoryRecord = async function (docId) {
 	await executeCleanProcess([item], "실현 손익 1건 정리");
 };
 
-// ✏️ 이월 손익 수정 모달 (모바일 최적화 및 간결화)
+// ✏️ 이월 손익 수정 모달
 window.openCarryOverEditModal = async function () {
 	const curUsd = Number(globalData.profitSummary?.carryOverUsdProfit) || 0;
+	const curKrw = Number(globalData.profitSummary?.carryOverKrwProfit) || 0;
 	const curJpy = Number(globalData.profitSummary?.carryOverJpyProfit) || 0;
 
 	const { value: formValues } = await Swal.fire({
@@ -800,6 +1105,10 @@ window.openCarryOverEditModal = async function () {
 			<div class="text-start mb-2">
 				<label class="form-label small fw-bold text-dark mb-1">💵 달러 이월 손익(₩)</label>
 				<input type="number" id="swal-carry-usd" class="form-control fw-bold" value="${curUsd}" step="1">
+			</div>
+			<div class="text-start mb-2">
+				<label class="form-label small fw-bold text-dark mb-1">🇰🇷 원화투자 이월 손익($ 달러)</label>
+				<input type="number" id="swal-carry-krw" class="form-control fw-bold" value="${curKrw}" step="0.01">
 			</div>
 			<div class="text-start mb-2">
 				<label class="form-label small fw-bold text-dark mb-1">💴 엔화 이월 손익(₩)</label>
@@ -815,6 +1124,7 @@ window.openCarryOverEditModal = async function () {
 		preConfirm: () => {
 			return {
 				usd: Number(document.getElementById('swal-carry-usd').value) || 0,
+				krw: Number(document.getElementById('swal-carry-krw').value) || 0,
 				jpy: Number(document.getElementById('swal-carry-jpy').value) || 0
 			};
 		}
@@ -825,6 +1135,7 @@ window.openCarryOverEditModal = async function () {
 		try {
 			await window.fs.setDoc(window.fs.doc(window.db, "summary", "profit"), {
 				carryOverUsdProfit: formValues.usd,
+				carryOverKrwProfit: formValues.krw,
 				carryOverJpyProfit: formValues.jpy,
 				updatedAt: Date.now()
 			});
@@ -868,16 +1179,19 @@ function renderPaginationNav(totalPages) {
 	navEl.appendChild(ul);
 }
 
-// ⚠️ 익절 대기 상태에서 수동 매도 진행 시 경고 확인
+// ⚠️ 익절 대기 / 재매수 대기 상태에서 수동 정산 진행 시 경고 확인
 window.confirmHoldSale = async function (type, docId, defaultPrice) {
+	const isKrw = type === 'krw';
 	const result = await Swal.fire({
-		title: '익절 대기 상태 매도 확인',
-		html: '현재 조회된 환율 기준으로는 <b>평가손익이 마이너스(또는 0원)</b>입니다.<br><br>실제 매도 체결 환율을 직접 입력하여 정산을 진행하시겠습니까?',
+		title: isKrw ? '재매수 대기 상태 정산 확인' : '익절 대기 상태 매도 확인',
+		html: isKrw
+			? '현재 조회된 환율 기준으로는 <b>평가손익이 마이너스(또는 0달러)</b>입니다.<br><br>실제 달러 재매수 환율을 직접 입력하여 정산을 진행하시겠습니까?'
+			: '현재 조회된 환율 기준으로는 <b>평가손익이 마이너스(또는 0원)</b>입니다.<br><br>실제 매도 체결 환율을 직접 입력하여 정산을 진행하시겠습니까?',
 		icon: 'warning',
 		showCancelButton: true,
 		confirmButtonColor: '#0d6efd',
 		cancelButtonColor: '#6c757d',
-		confirmButtonText: '네, 매도 진행',
+		confirmButtonText: isKrw ? '네, 재매수 진행' : '네, 매도 진행',
 		cancelButtonText: '취소'
 	});
 
@@ -886,24 +1200,29 @@ window.confirmHoldSale = async function (type, docId, defaultPrice) {
 	}
 };
 
-// 💰 매도 익절 확정 실행
+// 💰 매도 익절 / 달러 재매수 확정 실행
 window.executeSale = async function (type, docId, defaultPrice) {
+	const isKrw = type === 'krw';
 	const formattedDefault = (type === 'jpy' && defaultPrice < 50) ? defaultPrice * 100 : defaultPrice;
 
 	const result = await Swal.fire({
-		title: '매도 익절 확정',
+		title: isKrw ? '달러 재매수 익절 확정' : '매도 익절 확정',
 		html: `해당 데이터를 실현 손익으로 이관합니다.<br><br>
-               <div class="text-start mb-1 fw-bold small text-secondary">적용할 매도 환율(₩)</div>
+               <div class="text-start mb-1 fw-bold small text-secondary">${isKrw ? '적용할 달러 재매수 환율(₩)' : '적용할 매도 환율(₩)'}</div>
                <input type="number" id="swal-input-sell-price" class="form-control form-control-lg text-primary fw-bold" value="${formattedDefault.toFixed(2)}" step="0.01">`,
 		icon: 'question',
-		showCancelButton: true, confirmButtonColor: '#198754', cancelButtonColor: '#6c757d', confirmButtonText: '네, 이관 후 삭제', cancelButtonText: '취소',
+		showCancelButton: true,
+		confirmButtonColor: '#198754',
+		cancelButtonColor: '#6c757d',
+		confirmButtonText: '네, 이관 후 삭제',
+		cancelButtonText: '취소',
 		didOpen: () => {
 			const input = document.getElementById('swal-input-sell-price');
 			if (input) { input.focus(); input.select(); }
 		},
 		preConfirm: () => {
 			const val = document.getElementById('swal-input-sell-price').value;
-			if (!val || Number(val) <= 0) Swal.showValidationMessage('유효한 매도 환율을 입력해주세요.');
+			if (!val || Number(val) <= 0) Swal.showValidationMessage('유효한 환율을 입력해주세요.');
 			return Number(val);
 		}
 	});
@@ -922,23 +1241,42 @@ window.executeSale = async function (type, docId, defaultPrice) {
 			const amount = Number(item.foreignAmount) || 0;
 			const totalBuy = Number(item.totalBuy) || 0;
 
-			let totalSell = type === 'jpy' ? (amount * manualSellPrice / 100) : (amount * manualSellPrice);
-			totalSell = Math.round(Number(totalSell.toFixed(4)));
-			const profit = totalSell - totalBuy;
+			if (isKrw) {
+				const totalSellUsd = Number((totalBuy / manualSellPrice).toFixed(2));
+				const profitUsd = Number((totalSellUsd - amount).toFixed(2));
 
-			await window.fs.addDoc(window.fs.collection(window.db, "soldHistory"), {
-				type: type === 'usd' ? "달러" : "엔화",
-				buyDate: item.date,
-				buyPrice: item.buyPrice,
-				amount: amount,
-				totalBuy: totalBuy,
-				sellDate: sellDate,
-				sellPrice: manualSellPrice,
-				totalSell: totalSell,
-				profit: profit,
-				finance: item.finance || "",
-				createdAt: Date.now()
-			});
+				await window.fs.addDoc(window.fs.collection(window.db, "soldHistory"), {
+					type: "원화",
+					buyDate: item.date,
+					buyPrice: item.buyPrice,
+					amount: amount,          // 진입 시 매도한 달러 ($)
+					totalBuy: totalBuy,      // 확보했던 원화 (₩)
+					sellDate: sellDate,
+					sellPrice: manualSellPrice,
+					totalSell: totalSellUsd, // 재매수 회수 달러 ($)
+					profit: profitUsd,       // 확정 달러 손익 ($)
+					finance: item.finance || "",
+					createdAt: Date.now()
+				});
+			} else {
+				let totalSell = type === 'jpy' ? (amount * manualSellPrice / 100) : (amount * manualSellPrice);
+				totalSell = Math.round(Number(totalSell.toFixed(4)));
+				const profit = totalSell - totalBuy;
+
+				await window.fs.addDoc(window.fs.collection(window.db, "soldHistory"), {
+					type: type === 'usd' ? "달러" : "엔화",
+					buyDate: item.date,
+					buyPrice: item.buyPrice,
+					amount: amount,
+					totalBuy: totalBuy,
+					sellDate: sellDate,
+					sellPrice: manualSellPrice,
+					totalSell: totalSell,
+					profit: profit,
+					finance: item.finance || "",
+					createdAt: Date.now()
+				});
+			}
 
 			await window.fs.deleteDoc(docRef);
 
@@ -979,9 +1317,12 @@ window.restoreSoldRecord = async function (docId) {
 			if (!soldSnap.exists()) throw new Error("해당 실현 손익 문서를 찾을 수 없습니다.");
 
 			const data = soldSnap.data();
+			let restoreType = 'jpy';
+			if (data.type === '달러') restoreType = 'usd';
+			else if (data.type === '원화') restoreType = 'krw';
 
 			await window.fs.addDoc(window.fs.collection(window.db, "investments"), {
-				type: data.type === '달러' ? 'usd' : 'jpy',
+				type: restoreType,
 				date: data.buyDate || formatDateTime(new Date()),
 				buyPrice: Number(data.buyPrice) || 0,
 				foreignAmount: Number(data.amount) || 0,
@@ -1020,7 +1361,7 @@ window.calculateTotalBuy = function () {
 	}
 };
 
-// 모달 열기: 기본 외화금액 및 운용 상품 적용
+// 모달 열기: 기본 금액 및 라벨 적용
 window.openAddModal = function (type) {
 	document.getElementById('recordForm').reset();
 	document.getElementById('form-type').value = type;
@@ -1040,16 +1381,31 @@ window.openAddModal = function (type) {
 
 	if (type === 'usd') {
 		document.getElementById('modalTitle').innerHTML = '💵 달러 투자 기록 추가';
+		document.getElementById('label-date-title').innerText = '매수 일자';
 		document.getElementById('label-price-unit').innerText = '매수환율(₩)';
 		document.getElementById('label-foreign').innerText = '외화금액 (\$)';
+		document.getElementById('label-totalbuy').innerText = '매수금(₩)';
 		const currentUsd = globalData.usd ? parseFloat(globalData.usd.currentPrice) : 0;
 		document.getElementById('form-price').value = currentUsd > 0 ? currentUsd.toFixed(2) : "";
 		const defaultUsd = (globalData.settings && globalData.settings.USD_DEFAULT_AMOUNT) ? Number(globalData.settings.USD_DEFAULT_AMOUNT) : 1000;
 		document.getElementById('form-amount').value = defaultUsd;
+	} else if (type === 'krw') {
+		document.getElementById('modalTitle').innerHTML = '🇰🇷 원화 투자 기록 추가 (달러 매도)';
+		document.getElementById('label-date-title').innerText = '진입 일자';
+		document.getElementById('label-price-unit').innerText = '진입환율(₩)';
+		document.getElementById('label-foreign').innerText = '매도 달러 (\$)';
+		document.getElementById('label-totalbuy').innerText = '확보 원화(₩)';
+		document.getElementById('submitBtn').className = 'btn btn-success px-4 btn-sm';
+		const currentUsd = globalData.usd ? parseFloat(globalData.usd.currentPrice) : 0;
+		document.getElementById('form-price').value = currentUsd > 0 ? currentUsd.toFixed(2) : "";
+		const defaultKrwUsd = (globalData.settings && globalData.settings.KRW_DEFAULT_AMOUNT) ? Number(globalData.settings.KRW_DEFAULT_AMOUNT) : 1000;
+		document.getElementById('form-amount').value = defaultKrwUsd;
 	} else {
 		document.getElementById('modalTitle').innerHTML = '💴 엔화 투자 기록 추가';
+		document.getElementById('label-date-title').innerText = '매수 일자';
 		document.getElementById('label-price-unit').innerText = '매수환율(₩)';
 		document.getElementById('label-foreign').innerText = '외화금액 (¥)';
+		document.getElementById('label-totalbuy').innerText = '매수금(₩)';
 		const currentJpy = globalData.jpy ? parseFloat(globalData.jpy.currentPrice) : 0;
 		document.getElementById('form-price').value = currentJpy > 0 ? currentJpy.toFixed(2) : "";
 		const defaultJpy = (globalData.settings && globalData.settings.JPY_DEFAULT_AMOUNT) ? Number(globalData.settings.JPY_DEFAULT_AMOUNT) : 100000;
@@ -1074,9 +1430,20 @@ window.openEditModal = function (type, docId, date, buyPrice, foreignAmount, tot
 
 	document.getElementById('submitBtn').innerText = '수정';
 	document.getElementById('submitBtn').className = 'btn btn-success px-4 btn-sm';
-	document.getElementById('label-price-unit').innerText = '매수환율(₩)';
-	document.getElementById('label-foreign').innerText = type === 'usd' ? '외화금액 (\$)' : '외화금액 (¥)';
-	document.getElementById('modalTitle').innerHTML = type === 'usd' ? '💵 달러 투자 기록 수정' : '💴 엔화 투자 기록 수정';
+
+	if (type === 'krw') {
+		document.getElementById('label-date-title').innerText = '진입 일자';
+		document.getElementById('label-price-unit').innerText = '진입환율(₩)';
+		document.getElementById('label-foreign').innerText = '매도 달러 (\$)';
+		document.getElementById('label-totalbuy').innerText = '확보 원화(₩)';
+		document.getElementById('modalTitle').innerHTML = '🇰🇷 원화 투자 기록 수정';
+	} else {
+		document.getElementById('label-date-title').innerText = '매수 일자';
+		document.getElementById('label-price-unit').innerText = '매수환율(₩)';
+		document.getElementById('label-foreign').innerText = type === 'usd' ? '외화금액 (\$)' : '외화금액 (¥)';
+		document.getElementById('label-totalbuy').innerText = '매수금(₩)';
+		document.getElementById('modalTitle').innerHTML = type === 'usd' ? '💵 달러 투자 기록 수정' : '💴 엔화 투자 기록 수정';
+	}
 	recordModal.show();
 };
 
@@ -1107,7 +1474,12 @@ document.addEventListener("DOMContentLoaded", () => {
 	const cachedData = localStorage.getItem('forex_invest_cache');
 	if (cachedData) {
 		try {
-			globalData = JSON.parse(cachedData);
+			const parsed = JSON.parse(cachedData);
+			globalData = {
+				...globalData,
+				...parsed,
+				krw: parsed.krw || { currentPrice: parsed.usd?.currentPrice || 1357.67, history: [] }
+			};
 			renderDashboard(globalData);
 		} catch (e) { console.error("캐시 파싱 오류", e); }
 	}
@@ -1180,18 +1552,20 @@ document.addEventListener("DOMContentLoaded", () => {
 		}
 	});
 
-	// 설정 저장 폼 리스너 (settings/general 만 단독 덮어쓰기하여 통계 DB와 완전 분리)
+	// 설정 저장 폼 리스너
 	document.getElementById('settingForm').addEventListener('submit', async (e) => {
 		e.preventDefault();
 		const usdAmount = Number(document.getElementById('input-usd-amount').value) || 1000;
+		const krwAmount = Number(document.getElementById('input-krw-amount').value) || 1000;
 		const jpyAmount = Number(document.getElementById('input-jpy-amount').value) || 100000;
-		const financeList = document.getElementById('input-finance-list').value;
-		const productList = document.getElementById('input-product-list').value;
+		const financeList = financeTagItems.join(',');
+		const productList = productTagItems.join(',');
 
 		showLoading("설정값 저장 중...");
 		try {
 			const cleanSettings = {
 				USD_DEFAULT_AMOUNT: usdAmount,
+				KRW_DEFAULT_AMOUNT: krwAmount,
 				JPY_DEFAULT_AMOUNT: jpyAmount,
 				FINANCE_LIST: financeList,
 				PRODUCT_LIST: productList

@@ -19,8 +19,8 @@ body {
 }
 
 .nav-tabs .nav-item {
-	flex: 1;
-	min-width: auto;
+	flex: 1 1 0%;
+	min-width: 0;
 	text-align: center;
 }
 
@@ -43,6 +43,18 @@ body {
 	background: rgba(13, 110, 253, 0.06) !important;
 }
 
+/* 원화(KRW) 탭 활성 강조색 */
+.nav-tabs .nav-link#krw-tab.active {
+	color: #198754;
+	border-bottom: 3px solid #198754;
+	background: rgba(25, 135, 84, 0.06) !important;
+}
+
+/* 데스크톱 / 모바일 탭 라벨 전환 */
+.tab-label-mo {
+	display: none;
+}
+
 .nav-tabs::-webkit-scrollbar {
 	display: none !important;
 	width: 0 !important;
@@ -55,6 +67,82 @@ body {
 	border-radius: 12px;
 	box-shadow: 0 4px 12px rgba(0, 0, 0, 0.04);
 	margin-bottom: 15px;
+}
+
+/* ================== 설정 탭 드래그 앤 드롭 칩(Tag) 스타일 ================== */
+.sortable-tag-container {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	min-height: 48px;
+	padding: 10px;
+	background-color: #f8f9fa;
+	border: 1px dashed #ced4da;
+	border-radius: 10px;
+}
+
+.draggable-tag-item {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 6px 11px;
+	background-color: #ffffff;
+	border: 1px solid #dee2e6;
+	border-radius: 20px;
+	font-size: 0.85rem;
+	font-weight: 700;
+	color: #212529;
+	box-shadow: 0 2px 4px rgba(0, 0, 0, 0.04);
+	cursor: grab;
+	user-select: none;
+	touch-action: manipulation;
+	transition: transform 0.12s ease, box-shadow 0.12s ease, border-color 0.12s ease;
+}
+
+.draggable-tag-item:active {
+	cursor: grabbing;
+}
+
+.draggable-tag-item:first-child {
+	border-color: #0d6efd;
+	background-color: #f0f6ff;
+	color: #0d6efd;
+}
+
+.draggable-tag-item .drag-handle {
+	color: #adb5bd;
+	font-size: 0.78rem;
+}
+
+.draggable-tag-item:first-child .drag-handle {
+	color: #6ea8fe;
+}
+
+.draggable-tag-item .btn-remove-tag {
+	border: none;
+	background: transparent;
+	color: #adb5bd;
+	padding: 0 2px;
+	font-size: 0.85rem;
+	line-height: 1;
+	cursor: pointer;
+	display: inline-flex;
+	align-items: center;
+}
+
+.draggable-tag-item .btn-remove-tag:hover {
+	color: #dc3545;
+}
+
+.sortable-ghost {
+	opacity: 0.4;
+	background-color: #e9ecef !important;
+	border: 1px dashed #0d6efd !important;
+}
+
+.sortable-chosen {
+	box-shadow: 0 6px 14px rgba(13, 110, 253, 0.22);
+	transform: scale(1.03);
 }
 
 /* ================== 2×2 그리드 매트릭스 요약 카드 ================== */
@@ -235,6 +323,10 @@ body {
 	border-left: 5px solid #0d6efd;
 }
 
+.card-realized-profit.krw {
+	border-left: 5px solid #20c997;
+}
+
 .card-realized-profit.jpy {
 	border-left: 5px solid #dc3545;
 }
@@ -248,7 +340,7 @@ body {
 }
 
 .profit-value-text {
-	font-size: calc(1.3rem + 0.3vw);
+	font-size: calc(1.2rem + 0.3vw);
 	font-weight: 700;
 	line-height: 1.2;
 	margin-top: 6px;
@@ -320,6 +412,22 @@ body {
 	transform: translateY(-1px);
 }
 
+/* 원화투자 달러 재매수 실행 버튼 (초록 테마) */
+.btn-position-sell-action.krw-buyback {
+	background: #eef9f2;
+	color: #198754;
+	border: 1px solid #b7e4c7;
+	box-shadow: 0 2px 4px rgba(25, 135, 84, 0.08);
+}
+
+.btn-position-sell-action.krw-buyback:hover,
+.btn-position-sell-action.krw-buyback:active {
+	background: #198754;
+	color: #ffffff;
+	border-color: #198754;
+	box-shadow: 0 3px 8px rgba(25, 135, 84, 0.25);
+}
+
 /* 3) 타 상품 운용중 잠금 뱃지 */
 .badge-status-locked {
 	height: 30px;
@@ -376,6 +484,11 @@ body {
 .mobile-record-card.profit-active {
 	background-color: #fffdfd;
 	border-left: 5px solid #dc3545 !important;
+}
+
+.mobile-record-card.profit-active-krw {
+	background-color: #f8fdfb;
+	border-left: 5px solid #198754 !important;
 }
 
 .stock-up {
@@ -447,7 +560,7 @@ body {
 	}
 
 	.matrix-asset-title {
-		font-size: 1.1rem;
+		font-size: 1.05rem;
 	}
 
 	.matrix-cell .cell-value {
@@ -475,5 +588,30 @@ body {
 		font-size: 0.84rem;
 		padding: 10px 2px;
 		letter-spacing: -0.03em;
+	}
+}
+
+/* 📱 스마트폰 세로 화면(576px 이하)에서 5개 탭 잘림 방지 */
+@media (max-width: 576px) {
+	.tab-label-pc {
+		display: none;
+	}
+
+	.tab-label-mo {
+		display: inline;
+	}
+
+	.nav-tabs .nav-link {
+		font-size: 0.8rem;
+		padding: 9px 1px;
+		letter-spacing: -0.04em;
+	}
+
+	.profit-title-text {
+		font-size: 0.76rem;
+	}
+
+	.profit-value-text {
+		font-size: 1.02rem;
 	}
 }
